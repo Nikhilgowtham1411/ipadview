@@ -68,7 +68,7 @@ object AdbBridge {
                         resolving.set(false)
                     }
                     override fun onServiceResolved(resolved: NsdServiceInfo) {
-                        val address = resolved.hostAddress?.trim().orEmpty()
+                        val address = resolved.host?.hostAddress?.trim().orEmpty()
                         if (address.isNotEmpty() && resolved.port > 0) {
                             result.compareAndSet(null, Endpoint(address, resolved.port))
                             latch.countDown()
