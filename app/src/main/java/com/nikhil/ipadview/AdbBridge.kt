@@ -192,7 +192,7 @@ object AdbBridge {
     }
 
     // Pairing: Wireless debugging > Pair device with pairing code.
-    fun startPairing() {
+    fun startPairing(onEndpointFound: (String, Int) -> Unit = { host, port -> PairNotifier.showInput(app, host, port) }) {
         stopPairing()
         pairMsg = "Waiting for the pairing dialog... Open Wireless debugging > Pair device with pairing code."
         val manager = app.getSystemService(Context.NSD_SERVICE) as NsdManager
@@ -222,8 +222,10 @@ object AdbBridge {
                             main.post { pairMsg = "Pairing service returned no network address. Retry pairing." }
                             return
                         }
-                        PairNotifier.showInput(app, host, resolved.port)
-                        main.post { pairMsg = "Pairing dialog found. Enter its 6-digit code in the notification." }
+                        main.post {
+                            pairMsg = "Pairing device found. Enter the 6-digit code in iPad View."
+                            onEndpointFound(host, resolved.port)
+                        }
                     }
                 })
             }
