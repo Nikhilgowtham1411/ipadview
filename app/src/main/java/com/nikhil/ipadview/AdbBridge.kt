@@ -16,17 +16,19 @@ import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 object AdbBridge {
-
     enum class Status { NEEDS_SETUP, CONNECTING, READY }
+
+    data class Endpoint(val host: String, val port: Int)
 
     var status by mutableStateOf(Status.NEEDS_SETUP)
         private set
-
     var pairMsg by mutableStateOf("")
         private set
 
@@ -35,54 +37,65 @@ object AdbBridge {
     private val onReady = ArrayList<() -> Unit>()
     private val onFail = ArrayList<() -> Unit>()
 
-    @Volatile
-    private var connecting = false
+    @Volatile private var connecting = false
     private var nsd: NsdManager? = null
     private var discovery: NsdManager.DiscoveryListener? = null
 
-    /** Finds this phone's own wireless-debugging connect port via mDNS. 0 if not found. */
-    private fun findConnectPort(timeoutMs: Long): Int {
-        val nm = app.getSystemService(Context.NSD_SERVICE) as NsdManager
+    /**
+     * Resolve the actual mDNS host address as well as the TLS connect port.
+     * Connecting to 127.0.0.1 is unreliable: adbd advertises its Wi-Fi
+     * interface address, which is the endpoint clients should use.
+     */
+    private fun findConnectEndpoint(timeoutMs: Long = 15000): Endpoint? {
+        val manager = app.getSystemService(Context.NSD_SERVICE) as NsdManager
         val latch = CountDownLatch(1)
-        val portRef = java.util.concurrent.atomic.AtomicInteger(0)
-        val l = object : NsdManager.DiscoveryListener {
+        val result = AtomicReference<Endpoint?>(null)
+        val resolving = AtomicBoolean(false)
+
+        val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) {}
             override fun onDiscoveryStopped(serviceType: String) {}
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
                 latch.countDown()
             }
-
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {}
+
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                nm.resolveService(serviceInfo, object : NsdManager.ResolveListener {
-                    override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
-                    override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                        if (portRef.compareAndSet(0, serviceInfo.port)) {
+                if (!resolving.compareAndSet(false, true)) return
+                manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+                    override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                        resolving.set(false)
+                    }
+                    override fun onServiceResolved(resolved: NsdServiceInfo) {
+                        val address = resolved.hostAddress?.trim().orEmpty()
+                        if (address.isNotEmpty() && resolved.port > 0) {
+                            result.compareAndSet(null, Endpoint(address, resolved.port))
                             latch.countDown()
+                        } else {
+                            resolving.set(false)
                         }
                     }
                 })
             }
         }
+
         try {
-            nm.discoverServices("_adb-tls-connect._tcp", NsdManager.PROTOCOL_DNS_SD, l)
+            manager.discoverServices("_adb-tls-connect._tcp", NsdManager.PROTOCOL_DNS_SD, listener)
             latch.await(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: Throwable) {
+        } finally {
+            try { manager.stopServiceDiscovery(listener) } catch (_: Throwable) {}
         }
-        try {
-            nm.stopServiceDiscovery(l)
-        } catch (_: Throwable) {
-        }
-        return portRef.get()
+        return result.get()
     }
 
-    private fun connectSelf(m: AdbManager): Boolean {
-        if (m.isConnected) return true
-        val port = findConnectPort(5000)
-        if (port == 0) return false
+    private fun connectSelf(manager: AdbManager): Boolean {
+        if (manager.isConnected) return true
+        val endpoint = findConnectEndpoint()
+            ?: return false
         return try {
-            m.connect("127.0.0.1", port)
+            manager.connect(endpoint.host, endpoint.port)
         } catch (_: Throwable) {
             false
         }
@@ -92,33 +105,30 @@ object AdbBridge {
         if (!::app.isInitialized) app = ctx.applicationContext
     }
 
-    /** Try to (re)connect to this phone's own adbd over wireless debugging. */
     fun refresh() {
         if (connecting) return
         connecting = true
         status = Status.CONNECTING
         Thread {
-            var ok = false
-            try {
-                val m = AdbManager.get(app)
-                ok = connectSelf(m)
+            val ok = try {
+                connectSelf(AdbManager.get(app))
             } catch (_: Throwable) {
+                false
             }
             connecting = false
             main.post {
                 status = if (ok) Status.READY else Status.NEEDS_SETUP
-                val run = ArrayList(if (ok) onReady else onFail)
+                val callbacks = ArrayList(if (ok) onReady else onFail)
                 onReady.clear()
                 onFail.clear()
-                run.forEach { it() }
+                callbacks.forEach { it() }
             }
         }.start()
     }
 
     fun whenReady(fail: () -> Unit = {}, action: () -> Unit) {
-        if (status == Status.READY) {
-            action()
-        } else {
+        if (status == Status.READY) action()
+        else {
             onReady.add(action)
             onFail.add(fail)
             refresh()
@@ -127,94 +137,97 @@ object AdbBridge {
 
     fun exec(cmd: String, onDone: (String) -> Unit) {
         Thread {
-            val r = try {
-                val m = AdbManager.get(app)
-                if (!connectSelf(m)) {
-                    "ERR: not connected"
-                } else {
-                    val s = m.openStream("shell:$cmd")
+            val output = try {
+                val manager = AdbManager.get(app)
+                if (!connectSelf(manager)) "ERR: not connected"
+                else {
+                    val stream = manager.openStream("shell:$cmd")
                     try {
-                        s.openInputStream().bufferedReader().readText()
+                        stream.openInputStream().bufferedReader().readText()
                     } finally {
-                        try {
-                            s.close()
-                        } catch (_: Throwable) {
-                        }
+                        try { stream.close() } catch (_: Throwable) {}
                     }
                 }
             } catch (e: Throwable) {
-                "ERR: ${e.message}"
+                "ERR: ${e.message ?: "ADB command failed"}"
             }
             main.post {
-                if (r.startsWith("ERR:")) status = Status.NEEDS_SETUP
-                onDone(r)
+                if (output.startsWith("ERR:")) status = Status.NEEDS_SETUP
+                onDone(output)
             }
         }.start()
     }
 
-    // ---------- Pairing (Wireless debugging > Pair device with pairing code) ----------
-
+    // Pairing: Wireless debugging > Pair device with pairing code.
     fun startPairing() {
         stopPairing()
         pairMsg = "Waiting for the pairing dialog... Open Wireless debugging > Pair device with pairing code."
-        val nm = app.getSystemService(Context.NSD_SERVICE) as NsdManager
-        nsd = nm
-        val l = object : NsdManager.DiscoveryListener {
+        val manager = app.getSystemService(Context.NSD_SERVICE) as NsdManager
+        nsd = manager
+        val shown = AtomicBoolean(false)
+        val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) {}
             override fun onDiscoveryStopped(serviceType: String) {}
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
                 main.post { pairMsg = "Could not search for the pairing dialog (error $errorCode)." }
             }
-
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
                 PairNotifier.cancel(app)
             }
-
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                nm.resolveService(serviceInfo, object : NsdManager.ResolveListener {
-                    override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
-                    override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                        PairNotifier.showInput(app, serviceInfo.port)
-                        main.post { pairMsg = "Pairing dialog found. Type the 6-digit code in the notification." }
+                if (!shown.compareAndSet(false, true)) return
+                manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+                    override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                        shown.set(false)
+                        main.post { pairMsg = "Could not resolve pairing service (error $errorCode). Keep the pairing-code window open and retry." }
+                    }
+                    override fun onServiceResolved(resolved: NsdServiceInfo) {
+                        val host = resolved.hostAddress?.trim().orEmpty()
+                        if (host.isEmpty() || resolved.port <= 0) {
+                            shown.set(false)
+                            main.post { pairMsg = "Pairing service returned no network address. Retry pairing." }
+                            return
+                        }
+                        PairNotifier.showInput(app, host, resolved.port)
+                        main.post { pairMsg = "Pairing dialog found. Enter its 6-digit code in the notification." }
                     }
                 })
             }
         }
-        discovery = l
+        discovery = listener
         try {
-            nm.discoverServices("_adb-tls-pairing._tcp", NsdManager.PROTOCOL_DNS_SD, l)
+            manager.discoverServices("_adb-tls-pairing._tcp", NsdManager.PROTOCOL_DNS_SD, listener)
         } catch (e: Throwable) {
-            pairMsg = "Could not start search: ${e.message}"
+            pairMsg = "Could not start search: ${e.message ?: "NSD unavailable"}"
         }
     }
 
     fun stopPairing() {
-        try {
-            discovery?.let { nsd?.stopServiceDiscovery(it) }
-        } catch (_: Throwable) {
-        }
+        try { discovery?.let { nsd?.stopServiceDiscovery(it) } } catch (_: Throwable) {}
         discovery = null
     }
 
-    /** Blocking. Call from a background thread. */
+    /** Blocking; invoke from a background thread. */
     fun pairBlocking(host: String, port: Int, code: String): Boolean {
         return try {
-            val m = AdbManager.get(app)
-            val paired = m.pair(host, port, code)
+            val manager = AdbManager.get(app)
+            val paired = manager.pair(host, port, code)
             if (paired) {
-                Thread.sleep(800)
-                val ok = connectSelf(m)
+                // Give adbd time to publish its separate TLS connect service.
+                Thread.sleep(1200)
+                val connected = connectSelf(manager)
                 main.post {
-                    status = if (ok) Status.READY else Status.NEEDS_SETUP
-                    pairMsg = if (ok) "Paired and connected." else "Paired. Now turn Wireless debugging OFF and ON, then tap Connect."
+                    status = if (connected) Status.READY else Status.NEEDS_SETUP
+                    pairMsg = if (connected) "Paired and connected."
+                    else "Pairing succeeded, but ADB has not connected yet. Keep Wireless debugging ON and tap Connect again."
                 }
             } else {
                 main.post { pairMsg = "Pairing failed. Check the code and try again." }
             }
             paired
         } catch (e: Throwable) {
-            main.post { pairMsg = "Pairing error: ${e.message}" }
+            main.post { pairMsg = "Pairing error: ${e.message ?: "Unknown ADB error"}" }
             false
         }
     }
@@ -225,45 +238,46 @@ object PairNotifier {
     private const val ID = 4242
 
     private fun nm(ctx: Context): NotificationManager {
-        val n = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= 26 && n.getNotificationChannel(CHANNEL) == null) {
-            n.createNotificationChannel(
+        val manager = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(CHANNEL) == null) {
+            manager.createNotificationChannel(
                 NotificationChannel(CHANNEL, "Pairing", NotificationManager.IMPORTANCE_HIGH)
             )
         }
-        return n
+        return manager
     }
 
-    fun showInput(ctx: Context, port: Int) {
-        val ri = RemoteInput.Builder("code").setLabel("6-digit pairing code").build()
+    fun showInput(ctx: Context, host: String, port: Int) {
+        val remoteInput = RemoteInput.Builder("code").setLabel("6-digit pairing code").build()
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or
             (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
-        val pi = PendingIntent.getBroadcast(
-            ctx, 1,
-            Intent(ctx, PairReceiver::class.java).putExtra("port", port),
-            flags,
-        )
+        val intent = Intent(ctx, PairReceiver::class.java)
+            .putExtra("host", host)
+            .putExtra("port", port)
+        val pendingIntent = PendingIntent.getBroadcast(ctx, 1, intent, flags)
         val action = Notification.Action.Builder(
-            Icon.createWithResource(ctx, R.drawable.ic_tile), "Enter pairing code", pi
-        ).addRemoteInput(ri).build()
-        val n = Notification.Builder(ctx, CHANNEL)
+            Icon.createWithResource(ctx, R.drawable.ic_tile),
+            "Enter pairing code",
+            pendingIntent
+        ).addRemoteInput(remoteInput).build()
+        val notification = Notification.Builder(ctx, CHANNEL)
             .setSmallIcon(R.drawable.ic_tile)
             .setContentTitle("iPad View: pairing")
-            .setContentText("Tap \"Enter pairing code\" and type the 6-digit code.")
+            .setContentText("Tap Enter pairing code and type the 6-digit code.")
             .addAction(action)
             .setOnlyAlertOnce(true)
             .build()
-        nm(ctx).notify(ID, n)
+        nm(ctx).notify(ID, notification)
     }
 
     fun result(ctx: Context, ok: Boolean) {
-        val n = Notification.Builder(ctx, CHANNEL)
+        val notification = Notification.Builder(ctx, CHANNEL)
             .setSmallIcon(R.drawable.ic_tile)
             .setContentTitle(if (ok) "Paired" else "Pairing failed")
             .setContentText(if (ok) "Open iPad View and turn it ON." else "Open the pairing dialog again and retry.")
             .setTimeoutAfter(8000)
             .build()
-        nm(ctx).notify(ID, n)
+        nm(ctx).notify(ID, notification)
     }
 
     fun cancel(ctx: Context) {
@@ -274,12 +288,13 @@ object PairNotifier {
 class PairReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val code = RemoteInput.getResultsFromIntent(intent)?.getCharSequence("code")?.toString()?.trim()
+        val host = intent.getStringExtra("host")?.trim().orEmpty()
         val port = intent.getIntExtra("port", 0)
-        if (code.isNullOrEmpty() || port == 0) return
+        if (code.isNullOrEmpty() || host.isEmpty() || port == 0) return
         val pending = goAsync()
         AdbBridge.init(context)
         Thread {
-            val ok = AdbBridge.pairBlocking("127.0.0.1", port, code)
+            val ok = AdbBridge.pairBlocking(host, port, code)
             PairNotifier.result(context.applicationContext, ok)
             pending.finish()
         }.start()
