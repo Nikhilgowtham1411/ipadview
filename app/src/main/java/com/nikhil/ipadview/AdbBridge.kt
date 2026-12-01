@@ -109,21 +109,29 @@ object AdbBridge {
 
     private fun connectSelf(manager: AdbManager): Boolean {
         if (manager.isConnected) return true
-        // Use libadb's built-in TLS mDNS discovery for Android Wireless debugging.
-        return try {
-            lastConnectDiagnostic = "Searching for ADB TLS service..."
-            val connected = manager.connectTls(app, 20000)
-            lastConnectDiagnostic = if (connected || manager.isConnected) {
-                "ADB TLS connection established."
+        // The bundled libadb 1.0.1 exposes connect(host, port), not connectTls().
+        // Discover the Wireless Debugging TLS endpoint, then authenticate with that API.
+        repeat(3) { attempt ->
+            if (manager.isConnected) return true
+            val endpoint = findConnectEndpoint(12000)
+            if (endpoint != null) {
+                try {
+                    lastConnectDiagnostic = "Connecting to ADB TLS endpoint ${endpoint.host}:${endpoint.port}..."
+                    if (manager.connect(endpoint.host, endpoint.port) || manager.isConnected) {
+                        lastConnectDiagnostic = "ADB TLS connection established."
+                        return true
+                    }
+                    lastConnectDiagnostic = "ADB TLS handshake returned false."
+                } catch (e: Throwable) {
+                    lastConnectDiagnostic = "ADB TLS error: ${e.javaClass.simpleName}: ${e.message ?: "no details"}"
+                    try { manager.disconnect() } catch (_: Throwable) {}
+                }
             } else {
-                "ADB TLS connection returned false."
+                lastConnectDiagnostic = "ADB TLS service not found on Wi-Fi. Keep Wireless debugging enabled on the same network."
             }
-            connected || manager.isConnected
-        } catch (e: Throwable) {
-            lastConnectDiagnostic = "ADB TLS error: ${e.javaClass.simpleName}: ${e.message ?: "no details"}"
-            try { manager.disconnect() } catch (_: Throwable) {}
-            false
+            if (attempt < 2) Thread.sleep(1500)
         }
+        return manager.isConnected
     }
     fun init(ctx: Context) {
         if (!::app.isInitialized) app = ctx.applicationContext
