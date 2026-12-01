@@ -183,7 +183,7 @@ object AdbBridge {
                         main.post { pairMsg = "Could not resolve pairing service (error $errorCode). Keep the pairing-code window open and retry." }
                     }
                     override fun onServiceResolved(resolved: NsdServiceInfo) {
-                        val host = resolved.hostAddress?.trim().orEmpty()
+                        val host = resolved.host?.hostAddress?.trim().orEmpty()
                         if (host.isEmpty() || resolved.port <= 0) {
                             shown.set(false)
                             main.post { pairMsg = "Pairing service returned no network address. Retry pairing." }
