@@ -14,6 +14,8 @@ import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -38,6 +40,55 @@ object AdbBridge {
     private var nsd: NsdManager? = null
     private var discovery: NsdManager.DiscoveryListener? = null
 
+    /** Finds this phone's own wireless-debugging connect port via mDNS. 0 if not found. */
+    private fun findConnectPort(timeoutMs: Long): Int {
+        val nm = app.getSystemService(Context.NSD_SERVICE) as NsdManager
+        val latch = CountDownLatch(1)
+        @Volatile var port = 0
+        val l = object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(serviceType: String) {}
+            override fun onDiscoveryStopped(serviceType: String) {}
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                latch.countDown()
+            }
+
+            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
+            override fun onServiceLost(serviceInfo: NsdServiceInfo) {}
+            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                nm.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+                    override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
+                    override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                        if (port == 0) {
+                            port = serviceInfo.port
+                            latch.countDown()
+                        }
+                    }
+                })
+            }
+        }
+        try {
+            nm.discoverServices("_adb-tls-connect._tcp", NsdManager.PROTOCOL_DNS_SD, l)
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: Throwable) {
+        }
+        try {
+            nm.stopServiceDiscovery(l)
+        } catch (_: Throwable) {
+        }
+        return port
+    }
+
+    private fun connectSelf(m: AdbManager): Boolean {
+        if (m.isConnected) return true
+        val port = findConnectPort(5000)
+        if (port == 0) return false
+        return try {
+            m.connect("127.0.0.1", port)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     fun init(ctx: Context) {
         if (!::app.isInitialized) app = ctx.applicationContext
     }
@@ -51,7 +102,7 @@ object AdbBridge {
             var ok = false
             try {
                 val m = AdbManager.get(app)
-                ok = m.isConnected || m.autoConnect(app, 5000)
+                ok = connectSelf(m)
             } catch (_: Throwable) {
             }
             connecting = false
@@ -79,7 +130,7 @@ object AdbBridge {
         Thread {
             val r = try {
                 val m = AdbManager.get(app)
-                if (!m.isConnected && !m.autoConnect(app, 5000)) {
+                if (!connectSelf(m)) {
                     "ERR: not connected"
                 } else {
                     val s = m.openStream("shell:$cmd")
@@ -154,7 +205,7 @@ object AdbBridge {
             val paired = m.pair(host, port, code)
             if (paired) {
                 Thread.sleep(800)
-                val ok = m.autoConnect(app, 6000)
+                val ok = connectSelf(m)
                 main.post {
                     status = if (ok) Status.READY else Status.NEEDS_SETUP
                     pairMsg = if (ok) "Paired and connected." else "Paired. Now turn Wireless debugging OFF and ON, then tap Connect."
