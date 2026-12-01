@@ -109,33 +109,22 @@ object AdbBridge {
 
     private fun connectSelf(manager: AdbManager): Boolean {
         if (manager.isConnected) return true
-        // Android may publish the TLS connect mDNS record a few seconds after
-        // pairing. Retry discovery and the TLS handshake instead of failing
-        // after a single lookup.
-        repeat(3) { attempt ->
-            if (manager.isConnected) {
-                lastConnectDiagnostic = "ADB connection is already active."
-                return true
+        // Use libadb's built-in TLS mDNS discovery for Android Wireless debugging.
+        return try {
+            lastConnectDiagnostic = "Searching for ADB TLS service..."
+            val connected = manager.connectTls(app, 20000)
+            lastConnectDiagnostic = if (connected || manager.isConnected) {
+                "ADB TLS connection established."
+            } else {
+                "ADB TLS connection returned false."
             }
-            val endpoint = findConnectEndpoint(10000)
-            if (endpoint != null) {
-                try {
-                    lastConnectDiagnostic = "Connecting securely to ${endpoint.host}:${endpoint.port}..."
-                    if (manager.connect(endpoint.host, endpoint.port)) {
-                        lastConnectDiagnostic = "ADB TLS connection established."
-                        return true
-                    }
-                    lastConnectDiagnostic = "ADB TLS handshake returned false for ${endpoint.host}:${endpoint.port}."
-                } catch (e: Throwable) {
-                    lastConnectDiagnostic = "ADB TLS connection failed: ${e.javaClass.simpleName}: ${e.message ?: "no details"}"
-                    try { manager.disconnect() } catch (_: Throwable) {}
-                }
-            }
-            if (attempt < 2) Thread.sleep(1200)
+            connected || manager.isConnected
+        } catch (e: Throwable) {
+            lastConnectDiagnostic = "ADB TLS error: ${e.javaClass.simpleName}: ${e.message ?: "no details"}"
+            try { manager.disconnect() } catch (_: Throwable) {}
+            false
         }
-        return manager.isConnected
     }
-
     fun init(ctx: Context) {
         if (!::app.isInitialized) app = ctx.applicationContext
     }
