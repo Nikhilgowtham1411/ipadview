@@ -57,7 +57,7 @@ object DisplayController {
     }
 
     fun read(cb: (Info?) -> Unit) {
-        ShizukuBridge.exec("wm size; wm density") { out -> cb(parse(out)) }
+        AdbBridge.exec("wm size; wm density") { out -> cb(parse(out)) }
     }
 
     private fun parse(out: String): Info? {
@@ -100,11 +100,11 @@ object DisplayController {
                 return@read
             }
             val (w, h, d) = target(info, a, b, scalePct)
-            ShizukuBridge.exec("wm size ${w}x${h}; wm density $d") { read(cb) }
+            AdbBridge.exec("wm size ${w}x${h}; wm density $d") { read(cb) }
         }
     }
 
     fun disable(cb: (Info?) -> Unit) {
-        ShizukuBridge.exec("wm size reset; wm density reset") { read(cb) }
+        AdbBridge.exec("wm size reset; wm density reset") { read(cb) }
     }
 }

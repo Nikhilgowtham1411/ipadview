@@ -9,47 +9,40 @@ import android.service.quicksettings.TileService
 class ToggleTileService : TileService() {
 
     override fun onStartListening() {
-        ShizukuBridge.init()
-        ShizukuBridge.refresh()
-        render(null, false)
-        if (ShizukuBridge.status == ShizukuBridge.Status.READY) {
-            DisplayController.read { render(it, true) }
-        } else {
-            ShizukuBridge.whenReady { DisplayController.read { render(it, true) } }
+        AdbBridge.init(applicationContext)
+        render(null)
+        AdbBridge.whenReady(fail = { render(null) }) {
+            DisplayController.read { render(it) }
         }
     }
 
     override fun onClick() {
-        ShizukuBridge.init()
-        ShizukuBridge.refresh()
-        when (ShizukuBridge.status) {
-            ShizukuBridge.Status.NOT_RUNNING, ShizukuBridge.Status.NEEDS_PERMISSION -> openApp()
-            else -> ShizukuBridge.whenReady { toggle() }
-        }
+        AdbBridge.init(applicationContext)
+        AdbBridge.whenReady(fail = { openApp() }) { toggle() }
     }
 
     private fun toggle() {
         val prefs = Prefs(this)
         DisplayController.read { info ->
             if (info == null) {
-                render(null, false)
+                render(null)
             } else if (info.overridden) {
-                DisplayController.disable { render(it, true) }
+                DisplayController.disable { render(it) }
             } else {
                 val (a, b) = prefs.ratio()
-                DisplayController.enable(a, b, prefs.scale) { render(it, true) }
+                DisplayController.enable(a, b, prefs.scale) { render(it) }
             }
         }
     }
 
-    private fun render(info: DisplayController.Info?, ready: Boolean) {
+    private fun render(info: DisplayController.Info?) {
         val tile = qsTile ?: return
         tile.label = "iPad View"
         val on = info?.overridden == true
         tile.state = if (on) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         if (Build.VERSION.SDK_INT >= 29) {
             tile.subtitle = when {
-                !ready && ShizukuBridge.status != ShizukuBridge.Status.READY -> "Open app"
+                info == null -> "Open app"
                 on -> "ON"
                 else -> "OFF"
             }

@@ -1,10 +1,14 @@
 package com.nikhil.ipadview
 
+import android.Manifest
 import android.content.Intent
-import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -61,13 +65,13 @@ private val Muted = Color(0xFF8B95A5)
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        ShizukuBridge.init()
+        AdbBridge.init(applicationContext)
         setContent { App() }
     }
 
     override fun onResume() {
         super.onResume()
-        ShizukuBridge.refresh()
+        AdbBridge.refresh()
     }
 }
 
@@ -83,12 +87,16 @@ fun App() {
     var busy by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf("") }
 
-    val status = ShizukuBridge.status
-    val ready = status == ShizukuBridge.Status.READY
+    val status = AdbBridge.status
+    val ready = status == AdbBridge.Status.READY
     val on = info?.overridden == true
 
+    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        AdbBridge.startPairing()
+    }
+
     LaunchedEffect(status) {
-        if (status == ShizukuBridge.Status.READY) DisplayController.read { info = it }
+        if (status == AdbBridge.Status.READY) DisplayController.read { info = it }
     }
 
     fun savePrefs() {
@@ -111,7 +119,7 @@ fun App() {
         DisplayController.enable(a, b, scale) {
             busy = false
             if (it == null) {
-                msg = "Could not change the display. Check Shizuku."
+                msg = "Could not change the display. Check the connection."
             } else {
                 info = it
                 if (launch) launchGame()
@@ -124,7 +132,7 @@ fun App() {
         msg = ""
         DisplayController.disable {
             busy = false
-            if (it == null) msg = "Could not restore. Check Shizuku." else info = it
+            if (it == null) msg = "Could not restore. Check the connection." else info = it
         }
     }
 
@@ -149,7 +157,7 @@ fun App() {
                     color = Muted, fontSize = 14.sp,
                 )
 
-                // Shizuku status
+                // Connection status
                 Panel {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
@@ -158,8 +166,8 @@ fun App() {
                                 .clip(CircleShape)
                                 .background(
                                     when (status) {
-                                        ShizukuBridge.Status.READY -> Green
-                                        ShizukuBridge.Status.NOT_RUNNING -> Red
+                                        AdbBridge.Status.READY -> Green
+                                        AdbBridge.Status.NEEDS_SETUP -> Red
                                         else -> Amber
                                     }
                                 )
@@ -167,34 +175,47 @@ fun App() {
                         Spacer(Modifier.size(10.dp))
                         Text(
                             when (status) {
-                                ShizukuBridge.Status.READY -> "Shizuku connected"
-                                ShizukuBridge.Status.NOT_RUNNING -> "Shizuku is not running"
-                                ShizukuBridge.Status.NEEDS_PERMISSION -> "Permission needed"
-                                ShizukuBridge.Status.CONNECTING -> "Connecting..."
+                                AdbBridge.Status.READY -> "Connected"
+                                AdbBridge.Status.NEEDS_SETUP -> "Not connected"
+                                AdbBridge.Status.CONNECTING -> "Connecting..."
                             },
                             fontWeight = FontWeight.SemiBold, color = Color.White,
                         )
                     }
-                    if (status == ShizukuBridge.Status.NOT_RUNNING) {
+                    if (status == AdbBridge.Status.NEEDS_SETUP) {
                         Text(
-                            "1. Install the Shizuku app.\n" +
-                                "2. Settings > Developer options > turn on Wireless debugging.\n" +
-                                "3. Open Shizuku > Pairing / Start via Wireless debugging.\n" +
-                                "4. Come back here.",
+                            "One-time setup (no other app needed):\n" +
+                                "1. Connect to Wi-Fi.\n" +
+                                "2. Settings > Developer options > turn ON Wireless debugging.\n" +
+                                "3. Tap \"Start pairing\" below.\n" +
+                                "4. In Wireless debugging tap \"Pair device with pairing code\". " +
+                                "A notification appears: tap \"Enter pairing code\" and type the 6-digit code there.\n" +
+                                "Next time: just turn Wireless debugging ON and tap Connect.",
                             color = Muted, fontSize = 13.sp, lineHeight = 19.sp,
                         )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    if (Build.VERSION.SDK_INT >= 33) {
+                                        notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        AdbBridge.startPairing()
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Amber),
+                            ) { Text("Start pairing") }
+                            OutlinedButton(onClick = { AdbBridge.refresh() }) { Text("Connect", color = Amber) }
+                        }
                         OutlinedButton(onClick = {
-                            val pm = ctx.packageManager
-                            val i = pm.getLaunchIntentForPackage("moe.shizuku.privileged.api")
-                                ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/download/"))
-                            ctx.startActivity(i)
-                        }) { Text("Open Shizuku", color = Amber) }
-                    }
-                    if (status == ShizukuBridge.Status.NEEDS_PERMISSION) {
-                        Button(
-                            onClick = { ShizukuBridge.requestPermission() },
-                            colors = ButtonDefaults.buttonColors(containerColor = Amber),
-                        ) { Text("Grant permission") }
+                            try {
+                                ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+                            } catch (_: Exception) {
+                                ctx.startActivity(Intent(Settings.ACTION_SETTINGS))
+                            }
+                        }) { Text("Open Developer options", color = Amber) }
+                        if (AdbBridge.pairMsg.isNotEmpty()) {
+                            Text(AdbBridge.pairMsg, color = Amber, fontSize = 13.sp)
+                        }
                     }
                 }
 
@@ -203,7 +224,7 @@ fun App() {
                     Text("DISPLAY", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     val i = info
                     if (i == null) {
-                        Text("Connect Shizuku to read the display.", color = Muted, fontSize = 14.sp)
+                        Text("Connect first to read the display.", color = Muted, fontSize = 14.sp)
                     } else {
                         Text("Screen: ${i.physW} x ${i.physH}", color = Color.White)
                         Text("Current: ${i.curW} x ${i.curH}", color = Color.White)
