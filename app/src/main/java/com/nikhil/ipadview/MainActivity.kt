@@ -1,14 +1,11 @@
 package com.nikhil.ipadview
 
-import android.Manifest
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -62,6 +59,8 @@ private val Green = Color(0xFF3DDC84)
 private val Red = Color(0xFFFF5252)
 private val Muted = Color(0xFF8B95A5)
 
+private fun mainThread(block: () -> Unit) { android.os.Handler(android.os.Looper.getMainLooper()).post(block) }
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -86,14 +85,15 @@ fun App() {
     var info by remember { mutableStateOf<DisplayController.Info?>(null) }
     var busy by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf("") }
+    var pairingHost by remember { mutableStateOf("") }
+    var pairingPort by remember { mutableIntStateOf(0) }
+    var pairingCode by remember { mutableStateOf("") }
+    var pairingBusy by remember { mutableStateOf(false) }
 
     val status = AdbBridge.status
     val ready = status == AdbBridge.Status.READY
     val on = info?.overridden == true
 
-    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        AdbBridge.startPairing()
-    }
 
     LaunchedEffect(status) {
         if (status == AdbBridge.Status.READY) DisplayController.read { info = it }
@@ -196,15 +196,46 @@ fun App() {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = {
-                                    if (Build.VERSION.SDK_INT >= 33) {
-                                        notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                    } else {
-                                        AdbBridge.startPairing()
+                                    pairingHost = ""
+                                    pairingPort = 0
+                                    pairingCode = ""
+                                    AdbBridge.startPairing { host, port ->
+                                        pairingHost = host
+                                        pairingPort = port
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = Amber),
-                            ) { Text("Start pairing") }
+                            ) { Text("Find pairing device") }
                             OutlinedButton(onClick = { AdbBridge.refresh() }) { Text("Connect", color = Amber) }
+                        }
+                        if (pairingHost.isNotEmpty() && pairingPort > 0) {
+                            Text("Pairing device found. Enter the 6-digit code shown in Wireless debugging:", color = Green, fontSize = 13.sp)
+                            OutlinedTextField(
+                                value = pairingCode,
+                                onValueChange = { pairingCode = it.filter { ch -> ch.isDigit() }.take(6) },
+                                label = { Text("6-digit pairing code") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Button(
+                                onClick = {
+                                    pairingBusy = true
+                                    Thread {
+                                        val ok = AdbBridge.pairBlocking(pairingHost, pairingPort, pairingCode)
+                                        mainThread {
+                                            pairingBusy = false
+                                            if (ok) {
+                                                pairingHost = ""
+                                                pairingPort = 0
+                                                pairingCode = ""
+                                            }
+                                        }
+                                    }.start()
+                                },
+                                enabled = pairingCode.length == 6 && !pairingBusy,
+                                colors = ButtonDefaults.buttonColors(containerColor = Amber),
+                            ) { Text(if (pairingBusy) "Pairing & connecting..." else "Pair & Connect") }
                         }
                         OutlinedButton(onClick = {
                             try {
