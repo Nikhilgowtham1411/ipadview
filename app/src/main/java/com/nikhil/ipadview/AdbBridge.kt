@@ -39,6 +39,7 @@ object AdbBridge {
     private val onFail = ArrayList<() -> Unit>()
 
     @Volatile private var connecting = false
+    @Volatile private var lastConnectDiagnostic = "Not connected yet."
     private var nsd: NsdManager? = null
     private var discovery: NsdManager.DiscoveryListener? = null
 
@@ -61,6 +62,7 @@ object AdbBridge {
             override fun onDiscoveryStarted(serviceType: String) {}
             override fun onDiscoveryStopped(serviceType: String) {}
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                lastConnectDiagnostic = "Connect service discovery could not start (NSD error $errorCode)."
                 latch.countDown()
             }
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
@@ -68,16 +70,20 @@ object AdbBridge {
 
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                 if (!resolving.compareAndSet(false, true)) return
+                lastConnectDiagnostic = "Found ADB TLS service; resolving its address..."
                 manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
                     override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                        lastConnectDiagnostic = "ADB TLS service was found but address resolution failed (NSD error $errorCode)."
                         resolving.set(false)
                     }
                     override fun onServiceResolved(resolved: NsdServiceInfo) {
                         val address = resolved.host?.hostAddress?.trim().orEmpty()
                         if (address.isNotEmpty() && resolved.port > 0) {
+                            lastConnectDiagnostic = "ADB TLS endpoint found at $address:${resolved.port}; testing secure connection..."
                             result.compareAndSet(null, Endpoint(address, resolved.port))
                             latch.countDown()
                         } else {
+                            lastConnectDiagnostic = "ADB TLS service resolved without a usable IP address or port."
                             resolving.set(false)
                         }
                     }
@@ -86,9 +92,14 @@ object AdbBridge {
         }
 
         try {
+            lastConnectDiagnostic = "Searching for Android's ADB TLS connect service..."
             manager.discoverServices("_adb-tls-connect._tcp", NsdManager.PROTOCOL_DNS_SD, listener)
-            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
-        } catch (_: Throwable) {
+            val found = latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+            if (!found && result.get() == null) {
+                lastConnectDiagnostic = "Pairing is saved, but Android did not advertise its ADB TLS connect service on Wi-Fi. Check Wireless debugging is still ON and both apps are on the same Wi-Fi network."
+            }
+        } catch (e: Throwable) {
+            lastConnectDiagnostic = "ADB service discovery error: ${e.javaClass.simpleName}: ${e.message ?: "no details"}"
         } finally {
             try { manager.stopServiceDiscovery(listener) } catch (_: Throwable) {}
             try { if (multicastLock.isHeld) multicastLock.release() } catch (_: Throwable) {}
@@ -101,17 +112,26 @@ object AdbBridge {
         // Android may publish the TLS connect mDNS record a few seconds after
         // pairing. Retry discovery and the TLS handshake instead of failing
         // after a single lookup.
-        repeat(5) { attempt ->
-            if (manager.isConnected) return true
-            val endpoint = findConnectEndpoint(12000)
+        repeat(3) { attempt ->
+            if (manager.isConnected) {
+                lastConnectDiagnostic = "ADB connection is already active."
+                return true
+            }
+            val endpoint = findConnectEndpoint(10000)
             if (endpoint != null) {
                 try {
-                    if (manager.connect(endpoint.host, endpoint.port)) return true
-                } catch (_: Throwable) {
+                    lastConnectDiagnostic = "Connecting securely to ${endpoint.host}:${endpoint.port}..."
+                    if (manager.connect(endpoint.host, endpoint.port)) {
+                        lastConnectDiagnostic = "ADB TLS connection established."
+                        return true
+                    }
+                    lastConnectDiagnostic = "ADB TLS handshake returned false for ${endpoint.host}:${endpoint.port}."
+                } catch (e: Throwable) {
+                    lastConnectDiagnostic = "ADB TLS connection failed: ${e.javaClass.simpleName}: ${e.message ?: "no details"}"
                     try { manager.disconnect() } catch (_: Throwable) {}
                 }
             }
-            if (attempt < 4) Thread.sleep(1500)
+            if (attempt < 2) Thread.sleep(1200)
         }
         return manager.isConnected
     }
@@ -133,6 +153,7 @@ object AdbBridge {
             connecting = false
             main.post {
                 status = if (ok) Status.READY else Status.NEEDS_SETUP
+                pairMsg = if (ok) "Connected. ADB is ready." else lastConnectDiagnostic
                 val callbacks = ArrayList(if (ok) onReady else onFail)
                 onReady.clear()
                 onFail.clear()
@@ -235,7 +256,7 @@ object AdbBridge {
                 main.post {
                     status = if (connected) Status.READY else Status.NEEDS_SETUP
                     pairMsg = if (connected) "Paired and connected."
-                    else "Pairing succeeded, but ADB has not connected yet. Keep Wireless debugging ON and tap Connect again."
+                    else "Pairing succeeded. $lastConnectDiagnostic"
                 }
             } else {
                 main.post { pairMsg = "Pairing failed. Check the code and try again." }
