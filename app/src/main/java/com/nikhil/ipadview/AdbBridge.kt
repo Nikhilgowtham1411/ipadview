@@ -11,6 +11,7 @@ import android.content.Intent
 import android.graphics.drawable.Icon
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -48,6 +49,10 @@ object AdbBridge {
      */
     private fun findConnectEndpoint(timeoutMs: Long = 15000): Endpoint? {
         val manager = app.getSystemService(Context.NSD_SERVICE) as NsdManager
+        val wifi = app.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        val multicastLock = wifi.createMulticastLock("iPadView-ADB-discovery")
+        multicastLock.setReferenceCounted(false)
+        try { multicastLock.acquire() } catch (_: Throwable) {}
         val latch = CountDownLatch(1)
         val result = AtomicReference<Endpoint?>(null)
         val resolving = AtomicBoolean(false)
@@ -86,19 +91,29 @@ object AdbBridge {
         } catch (_: Throwable) {
         } finally {
             try { manager.stopServiceDiscovery(listener) } catch (_: Throwable) {}
+            try { if (multicastLock.isHeld) multicastLock.release() } catch (_: Throwable) {}
         }
         return result.get()
     }
 
     private fun connectSelf(manager: AdbManager): Boolean {
         if (manager.isConnected) return true
-        val endpoint = findConnectEndpoint()
-            ?: return false
-        return try {
-            manager.connect(endpoint.host, endpoint.port)
-        } catch (_: Throwable) {
-            false
+        // Android may publish the TLS connect mDNS record a few seconds after
+        // pairing. Retry discovery and the TLS handshake instead of failing
+        // after a single lookup.
+        repeat(5) { attempt ->
+            if (manager.isConnected) return true
+            val endpoint = findConnectEndpoint(12000)
+            if (endpoint != null) {
+                try {
+                    if (manager.connect(endpoint.host, endpoint.port)) return true
+                } catch (_: Throwable) {
+                    try { manager.disconnect() } catch (_: Throwable) {}
+                }
+            }
+            if (attempt < 4) Thread.sleep(1500)
         }
+        return manager.isConnected
     }
 
     fun init(ctx: Context) {
@@ -215,7 +230,7 @@ object AdbBridge {
             val paired = manager.pair(host, port, code)
             if (paired) {
                 // Give adbd time to publish its separate TLS connect service.
-                Thread.sleep(1200)
+                Thread.sleep(2500)
                 val connected = connectSelf(manager)
                 main.post {
                     status = if (connected) Status.READY else Status.NEEDS_SETUP
