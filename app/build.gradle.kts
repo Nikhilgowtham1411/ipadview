@@ -74,6 +74,5 @@ dependencies {
     // Built-in wireless-debugging (ADB) client: no Shizuku needed
     implementation("com.github.MuntashirAkon:libadb-android:1.0.1")
     implementation("org.conscrypt:conscrypt-android:2.5.2")
-    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
-    implementation("org.bouncycastle:bcpkix-jdk18on:1.78.1")
+    implementation("org.bouncycastle:bcpkix-jdk15on:1.69")
 }
