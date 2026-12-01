@@ -182,71 +182,31 @@ fun App() {
                             fontWeight = FontWeight.SemiBold, color = Color.White,
                         )
                     }
-                    if (status == AdbBridge.Status.NEEDS_SETUP) {
-                        Text(
-                            "One-time setup (no other app needed):\n" +
-                                "1. Connect to Wi-Fi.\n" +
-                                "2. Settings > Developer options > turn ON Wireless debugging.\n" +
-                                "3. Tap \"Start pairing\" below.\n" +
-                                "4. In Wireless debugging tap \"Pair device with pairing code\". " +
-                                "A notification appears: tap \"Enter pairing code\" and type the 6-digit code there.\n" +
-                                "Next time: just turn Wireless debugging ON and tap Connect.",
-                            color = Muted, fontSize = 13.sp, lineHeight = 19.sp,
-                        )
+                    if (!ready) {
+                        Text("1. Same Wi-Fi on phone. 2. Enable Developer options > Wireless debugging. 3. Tap Find pairing device, then open Pair device with pairing code. 4. Enter its 6-digit code below.", color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    pairingHost = ""
-                                    pairingPort = 0
-                                    pairingCode = ""
-                                    AdbBridge.startPairing { host, port ->
-                                        pairingHost = host
-                                        pairingPort = port
-                                    }
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = Amber),
-                            ) { Text("Find pairing device") }
+                            Button(onClick = {
+                                pairingHost = ""; pairingPort = 0; pairingCode = ""
+                                AdbBridge.startPairing { host, port -> pairingHost = host; pairingPort = port }
+                            }, colors = ButtonDefaults.buttonColors(containerColor = Amber)) { Text("Find pairing device") }
                             OutlinedButton(onClick = { AdbBridge.refresh() }) { Text("Connect", color = Amber) }
                         }
-                        if (pairingHost.isNotEmpty() && pairingPort > 0) {
-                            Text("Pairing device found. Enter the 6-digit code shown in Wireless debugging:", color = Green, fontSize = 13.sp)
-                            OutlinedTextField(
-                                value = pairingCode,
-                                onValueChange = { pairingCode = it.filter { ch -> ch.isDigit() }.take(6) },
-                                label = { Text("6-digit pairing code") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Button(
-                                onClick = {
-                                    pairingBusy = true
-                                    Thread {
-                                        val ok = AdbBridge.pairBlocking(pairingHost, pairingPort, pairingCode)
-                                        mainThread {
-                                            pairingBusy = false
-                                            if (ok) {
-                                                pairingHost = ""
-                                                pairingPort = 0
-                                                pairingCode = ""
-                                            }
-                                        }
-                                    }.start()
-                                },
-                                enabled = pairingCode.length == 6 && !pairingBusy,
-                                colors = ButtonDefaults.buttonColors(containerColor = Amber),
-                            ) { Text(if (pairingBusy) "Pairing & connecting..." else "Pair & Connect") }
+                        Text(if (pairingHost.isNotEmpty() && pairingPort > 0) "Pairing device found. Enter code below." else "Code entry is available. Find pairing device to detect the pairing port.", color = if (pairingHost.isNotEmpty()) Green else Muted, fontSize = 13.sp)
+                        OutlinedTextField(value = pairingCode, onValueChange = { pairingCode = it.filter { ch -> ch.isDigit() }.take(6) }, label = { Text("6-digit pairing code") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), modifier = Modifier.fillMaxWidth())
+                        Button(onClick = {
+                            pairingBusy = true
+                            Thread {
+                                val ok = AdbBridge.pairBlocking(pairingHost, pairingPort, pairingCode)
+                                mainThread { pairingBusy = false; if (ok) { pairingHost = ""; pairingPort = 0; pairingCode = "" } }
+                            }.start()
+                        }, enabled = pairingHost.isNotEmpty() && pairingPort > 0 && pairingCode.length == 6 && !pairingBusy, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Amber)) {
+                            Text(if (pairingBusy) "Pairing & connecting..." else "Pair & Connect")
                         }
                         OutlinedButton(onClick = {
-                            try {
-                                ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
-                            } catch (_: Exception) {
-                                ctx.startActivity(Intent(Settings.ACTION_SETTINGS))
-                            }
+                            try { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+                            catch (_: Exception) { ctx.startActivity(Intent(Settings.ACTION_SETTINGS)) }
                         }) { Text("Open Developer options", color = Amber) }
-                        if (AdbBridge.pairMsg.isNotEmpty()) {
-                            Text(AdbBridge.pairMsg, color = Amber, fontSize = 13.sp)
-                        }
+                        if (AdbBridge.pairMsg.isNotEmpty()) Text(AdbBridge.pairMsg, color = Amber, fontSize = 13.sp)
                     }
                 }
 
