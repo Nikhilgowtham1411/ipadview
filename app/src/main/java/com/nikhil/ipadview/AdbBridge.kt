@@ -44,7 +44,7 @@ object AdbBridge {
     private fun findConnectPort(timeoutMs: Long): Int {
         val nm = app.getSystemService(Context.NSD_SERVICE) as NsdManager
         val latch = CountDownLatch(1)
-        @Volatile var port = 0
+        val portRef = java.util.concurrent.atomic.AtomicInteger(0)
         val l = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) {}
             override fun onDiscoveryStopped(serviceType: String) {}
@@ -58,8 +58,7 @@ object AdbBridge {
                 nm.resolveService(serviceInfo, object : NsdManager.ResolveListener {
                     override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
                     override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                        if (port == 0) {
-                            port = serviceInfo.port
+                        if (portRef.compareAndSet(0, serviceInfo.port)) {
                             latch.countDown()
                         }
                     }
@@ -75,7 +74,7 @@ object AdbBridge {
             nm.stopServiceDiscovery(l)
         } catch (_: Throwable) {
         }
-        return port
+        return portRef.get()
     }
 
     private fun connectSelf(m: AdbManager): Boolean {
