@@ -26,6 +26,12 @@ jobs:
       - name: Build release APK
         run: gradle assembleRelease --no-daemon --stacktrace
 
+      - name: Inspect libadb API
+        if: always()
+        run: |
+          A=$(find ~/.gradle -name 'libadb-android-1.0.1.aar' | head -1); echo "$A"
+          mkdir -p /tmp/la && cd /tmp/la && unzip -qo "$A" classes.jar && javap -public -cp classes.jar io.github.muntashirakon.adb.AbsAdbConnectionManager io.github.muntashirakon.adb.AdbStream || true
+
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk iPadView.apk
 
