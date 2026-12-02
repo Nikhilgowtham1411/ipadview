@@ -107,8 +107,39 @@ object AdbBridge {
         return result.get()
     }
 
+    private fun tlsPortFromProperty(): Int = try {
+        val p = Runtime.getRuntime().exec(arrayOf("getprop", "service.adb.tls.port"))
+        val t = p.inputStream.bufferedReader().readText().trim()
+        p.waitFor()
+        t.toIntOrNull() ?: 0
+    } catch (_: Throwable) {
+        0
+    }
+
     private fun connectSelf(manager: AdbManager): Boolean {
         if (manager.isConnected) return true
+        // Fast paths: last working endpoint, then the port Android publishes in a system property.
+        val sp = app.getSharedPreferences("adb", Context.MODE_PRIVATE)
+        val cachedHost = sp.getString("host", null)
+        val cachedPort = sp.getInt("port", 0)
+        val candidates = ArrayList<Endpoint>()
+        if (cachedHost != null && cachedPort > 0) candidates.add(Endpoint(cachedHost, cachedPort))
+        val propPort = tlsPortFromProperty()
+        if (propPort > 0) {
+            candidates.add(Endpoint("127.0.0.1", propPort))
+            if (cachedHost != null) candidates.add(Endpoint(cachedHost, propPort))
+        }
+        for (c in candidates) {
+            try {
+                if (manager.connect(c.host, c.port) || manager.isConnected) {
+                    sp.edit().putString("host", c.host).putInt("port", c.port).apply()
+                    lastConnectDiagnostic = "ADB TLS connection established."
+                    return true
+                }
+            } catch (e: Throwable) {
+                try { manager.disconnect() } catch (_: Throwable) {}
+            }
+        }
         // The bundled libadb 1.0.1 exposes connect(host, port), not connectTls().
         // Discover the Wireless Debugging TLS endpoint, then authenticate with that API.
         repeat(3) { attempt ->
@@ -119,6 +150,7 @@ object AdbBridge {
                     lastConnectDiagnostic = "Connecting to ADB TLS endpoint ${endpoint.host}:${endpoint.port}..."
                     if (manager.connect(endpoint.host, endpoint.port) || manager.isConnected) {
                         lastConnectDiagnostic = "ADB TLS connection established."
+                        sp.edit().putString("host", endpoint.host).putInt("port", endpoint.port).apply()
                         return true
                     }
                     lastConnectDiagnostic = "ADB TLS handshake returned false."
@@ -182,7 +214,21 @@ object AdbBridge {
                     }
                 }
             } catch (e: Throwable) {
-                "ERR: ${e.message ?: "ADB command failed"}"
+                try { AdbManager.get(app).disconnect() } catch (_: Throwable) {}
+                try {
+                    val manager = AdbManager.get(app)
+                    if (!connectSelf(manager)) "ERR: not connected"
+                    else {
+                        val stream = manager.openStream("shell:$cmd")
+                        try {
+                            stream.openInputStream().bufferedReader().readText()
+                        } finally {
+                            try { stream.close() } catch (_: Throwable) {}
+                        }
+                    }
+                } catch (e2: Throwable) {
+                    "ERR: ${e2.message ?: "ADB command failed"}"
+                }
             }
             main.post {
                 if (output.startsWith("ERR:")) status = Status.NEEDS_SETUP

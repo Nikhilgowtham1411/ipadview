@@ -34,7 +34,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,6 +63,33 @@ private val Red = Color(0xFFFF5252)
 private val Muted = Color(0xFF8B95A5)
 
 private fun mainThread(block: () -> Unit) { android.os.Handler(android.os.Looper.getMainLooper()).post(block) }
+
+// Bundled font so the app looks the same regardless of the phone's custom system font.
+private val AppFont = FontFamily(
+    Font(R.font.poppins_regular, FontWeight.Normal),
+    Font(R.font.poppins_medium, FontWeight.SemiBold),
+    Font(R.font.poppins_bold, FontWeight.Bold),
+)
+
+private val AppTypography = Typography().let { t ->
+    t.copy(
+        displayLarge = t.displayLarge.copy(fontFamily = AppFont),
+        displayMedium = t.displayMedium.copy(fontFamily = AppFont),
+        displaySmall = t.displaySmall.copy(fontFamily = AppFont),
+        headlineLarge = t.headlineLarge.copy(fontFamily = AppFont),
+        headlineMedium = t.headlineMedium.copy(fontFamily = AppFont),
+        headlineSmall = t.headlineSmall.copy(fontFamily = AppFont),
+        titleLarge = t.titleLarge.copy(fontFamily = AppFont),
+        titleMedium = t.titleMedium.copy(fontFamily = AppFont),
+        titleSmall = t.titleSmall.copy(fontFamily = AppFont),
+        bodyLarge = t.bodyLarge.copy(fontFamily = AppFont),
+        bodyMedium = t.bodyMedium.copy(fontFamily = AppFont),
+        bodySmall = t.bodySmall.copy(fontFamily = AppFont),
+        labelLarge = t.labelLarge.copy(fontFamily = AppFont),
+        labelMedium = t.labelMedium.copy(fontFamily = AppFont),
+        labelSmall = t.labelSmall.copy(fontFamily = AppFont),
+    )
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -137,6 +167,7 @@ fun App() {
     }
 
     MaterialTheme(
+        typography = AppTypography,
         colorScheme = darkColorScheme(
             primary = Amber, onPrimary = Color.Black,
             background = Bg, surface = Bg, onSurface = Color.White,
