@@ -149,7 +149,7 @@ fun App() {
         DisplayController.enable(a, b, scale) {
             busy = false
             if (it == null) {
-                msg = "Could not change the display. Check the connection."
+                msg = "Could not change the display. " + AdbBridge.lastError
             } else {
                 info = it
                 if (launch) launchGame()
@@ -162,7 +162,7 @@ fun App() {
         msg = ""
         DisplayController.disable {
             busy = false
-            if (it == null) msg = "Could not restore. Check the connection." else info = it
+            if (it == null) msg = "Could not restore. " + AdbBridge.lastError else info = it
         }
     }
 

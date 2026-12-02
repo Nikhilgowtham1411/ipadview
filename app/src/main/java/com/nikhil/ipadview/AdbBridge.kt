@@ -223,15 +223,27 @@ object AdbBridge {
         if (!::app.isInitialized) app = ctx.applicationContext
     }
 
+    // All ADB work is serialized: concurrent connect()/disconnect() calls used to kill a live connection.
+    private val lock = Any()
+
+    var lastError by mutableStateOf("")
+        private set
+
+    private fun setErr(msg: String) {
+        main.post { lastError = msg }
+    }
+
     fun refresh() {
         if (connecting) return
         connecting = true
         status = Status.CONNECTING
         Thread {
-            val ok = try {
-                connectSelf(AdbManager.get(app))
-            } catch (_: Throwable) {
-                false
+            val ok = synchronized(lock) {
+                try {
+                    connectSelf(AdbManager.get(app))
+                } catch (_: Throwable) {
+                    false
+                }
             }
             connecting = false
             main.post {
@@ -254,38 +266,52 @@ object AdbBridge {
         }
     }
 
+    private fun runShell(manager: AdbManager, cmd: String): String {
+        val stream = manager.openStream("shell:$cmd")
+        try {
+            return stream.openInputStream().bufferedReader().readText()
+        } finally {
+            try { stream.close() } catch (_: Throwable) {}
+        }
+    }
+
     fun exec(cmd: String, onDone: (String) -> Unit) {
         Thread {
-            val output = try {
-                val manager = AdbManager.get(app)
-                if (!connectSelf(manager)) "ERR: not connected"
-                else {
-                    val stream = manager.openStream("shell:$cmd")
-                    try {
-                        stream.openInputStream().bufferedReader().readText()
-                    } finally {
-                        try { stream.close() } catch (_: Throwable) {}
-                    }
-                }
-            } catch (e: Throwable) {
-                try { AdbManager.get(app).disconnect() } catch (_: Throwable) {}
+            var connected = false
+            val output = synchronized(lock) {
                 try {
                     val manager = AdbManager.get(app)
-                    if (!connectSelf(manager)) "ERR: not connected"
-                    else {
-                        val stream = manager.openStream("shell:$cmd")
+                    if (!connectSelf(manager)) {
+                        setErr(lastConnectDiagnostic)
+                        "ERR: not connected"
+                    } else {
+                        connected = true
                         try {
-                            stream.openInputStream().bufferedReader().readText()
-                        } finally {
-                            try { stream.close() } catch (_: Throwable) {}
+                            runShell(manager, cmd)
+                        } catch (e: Throwable) {
+                            // Do not drop a live connection: just retry the command once.
+                            Thread.sleep(400)
+                            try {
+                                runShell(manager, cmd)
+                            } catch (e2: Throwable) {
+                                setErr("Command failed: ${e2.javaClass.simpleName}: ${e2.message ?: "no details"}")
+                                if (!manager.isConnected) connected = false
+                                "ERR: ${e2.message ?: "ADB command failed"}"
+                            }
                         }
                     }
-                } catch (e2: Throwable) {
-                    "ERR: ${e2.message ?: "ADB command failed"}"
+                } catch (e: Throwable) {
+                    setErr("ADB error: ${e.javaClass.simpleName}: ${e.message ?: "no details"}")
+                    "ERR: ${e.message ?: "ADB command failed"}"
                 }
             }
             main.post {
-                if (output.startsWith("ERR:")) status = Status.NEEDS_SETUP
+                if (output.startsWith("ERR:")) {
+                    if (!connected) status = Status.NEEDS_SETUP
+                } else {
+                    lastError = ""
+                    status = Status.READY
+                }
                 onDone(output)
             }
         }.start()
@@ -347,18 +373,18 @@ object AdbBridge {
     fun pairBlocking(host: String, port: Int, code: String): Boolean {
         return try {
             val manager = AdbManager.get(app)
-            val paired = try {
+            val paired = synchronized(lock) { try {
                 manager.pair("127.0.0.1", port, code)
             } catch (e: Throwable) {
                 if (host == "127.0.0.1") throw e
                 manager.pair(host, port, code)
-            }
+            } }
             if (paired) {
                 app.getSharedPreferences("adb", Context.MODE_PRIVATE).edit().putBoolean("paired", true).apply()
                 stopPairing()
                 // Give adbd time to publish its separate TLS connect service.
                 Thread.sleep(2500)
-                val connected = connectSelf(manager)
+                val connected = synchronized(lock) { connectSelf(manager) }
                 main.post {
                     status = if (connected) Status.READY else Status.NEEDS_SETUP
                     pairMsg = if (connected) "Paired and connected."
