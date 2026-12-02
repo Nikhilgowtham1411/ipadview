@@ -1,0 +1,25 @@
+name: Inspect
+on:
+  push:
+    branches: [inspect]
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Versions on JitPack
+        run: |
+          curl -s https://jitpack.io/api/builds/com.github.MuntashirAkon/libadb-android | python3 -c "import sys,json; d=json.load(sys.stdin); print(json.dumps({k:{v:(x.get('status') if isinstance(x,dict) else x) for v,x in vs.items()} for k,vs in d.items()} if isinstance(d,dict) else d)[:3000])" || true
+      - name: 1.0.1 connection code
+        run: |
+          mkdir -p /tmp/a && cd /tmp/a
+          curl -sL -o a.aar https://jitpack.io/com/github/MuntashirAkon/libadb-android/1.0.1/libadb-android-1.0.1.aar
+          ls -la a.aar; unzip -qo a.aar classes.jar
+          javap -p -cp classes.jar io.github.muntashirakon.adb.AdbConnection | head -60
+          echo ===== STRINGS
+          javap -c -p -cp classes.jar io.github.muntashirakon.adb.AdbConnection | grep -n "ldc\|Exception\|invoke.*Ssl\|SSL" | head -120
+          echo ===== FILES
+          unzip -l classes.jar | awk '{print $4}' | grep -i adb | head -60
