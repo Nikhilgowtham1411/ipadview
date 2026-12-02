@@ -188,23 +188,30 @@ object AdbBridge {
             if (manager.isConnected) return true
             val endpoint = findConnectEndpoint(12000)
             if (endpoint != null) {
-                try {
-                    lastConnectDiagnostic = "Connecting to ADB TLS endpoint ${endpoint.host}:${endpoint.port}..."
-                    if (manager.connect(endpoint.host, endpoint.port) || manager.isConnected) {
-                        lastConnectDiagnostic = "ADB TLS connection established."
-                        sp.edit().putString("host", endpoint.host).putInt("port", endpoint.port).apply()
-                        return true
+                // Loopback worked in testing; the Wi-Fi address is kept as a fallback.
+                val bareHost = endpoint.host.substringBefore('%')
+                val targets = listOf(Endpoint("127.0.0.1", endpoint.port), Endpoint(bareHost, endpoint.port)).distinct()
+                val wasPaired = app.getSharedPreferences("adb", Context.MODE_PRIVATE).getBoolean("paired", false)
+                val errors = StringBuilder()
+                for (t in targets) {
+                    try {
+                        lastConnectDiagnostic = "Connecting to ADB TLS endpoint ${t.host}:${t.port}..."
+                        if (manager.connect(t.host, t.port) || manager.isConnected) {
+                            lastConnectDiagnostic = "ADB TLS connection established."
+                            sp.edit().putString("host", t.host).putInt("port", t.port).apply()
+                            return true
+                        }
+                        errors.append(" [${t.host}: handshake returned false]")
+                    } catch (e: Throwable) {
+                        errors.append(" [${t.host}: ${e.javaClass.simpleName}: ${e.message ?: "no details"}]")
+                        try { manager.disconnect() } catch (_: Throwable) {}
                     }
-                    lastConnectDiagnostic = "ADB TLS handshake returned false."
-                } catch (e: Throwable) {
-                    val wasPaired = app.getSharedPreferences("adb", Context.MODE_PRIVATE).getBoolean("paired", false)
-                    lastConnectDiagnostic = if (!wasPaired) {
-                        "Not paired yet. Tap Start pairing, open Pair device with pairing code, then type the code in the notification."
-                    } else {
-                        "Connection was refused (${e.message ?: e.javaClass.simpleName}). Turn Wireless debugging OFF and ON once, or pair again."
-                    }
-                    try { manager.disconnect() } catch (_: Throwable) {}
                 }
+                lastConnectDiagnostic = (if (!wasPaired) {
+                    "Not paired yet. Tap Start pairing, open Pair device with pairing code, then type the code in the notification."
+                } else {
+                    "Connection refused. Turn Wireless debugging OFF and ON once, or pair again."
+                }) + errors
             } else {
                 lastConnectDiagnostic = "ADB TLS service not found on Wi-Fi. Keep Wireless debugging enabled on the same network."
             }
@@ -340,7 +347,12 @@ object AdbBridge {
     fun pairBlocking(host: String, port: Int, code: String): Boolean {
         return try {
             val manager = AdbManager.get(app)
-            val paired = manager.pair(host, port, code)
+            val paired = try {
+                manager.pair("127.0.0.1", port, code)
+            } catch (e: Throwable) {
+                if (host == "127.0.0.1") throw e
+                manager.pair(host, port, code)
+            }
             if (paired) {
                 app.getSharedPreferences("adb", Context.MODE_PRIVATE).edit().putBoolean("paired", true).apply()
                 stopPairing()
