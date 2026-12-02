@@ -116,7 +116,49 @@ object AdbBridge {
         0
     }
 
+    private fun hasSecureSettings(): Boolean =
+        app.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS") ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    /** Once the app holds WRITE_SECURE_SETTINGS it can switch Wireless debugging ON by itself. */
+    private fun autoEnableWirelessDebugging() {
+        try {
+            if (!hasSecureSettings()) return
+            val cr = app.contentResolver
+            if (android.provider.Settings.Global.getInt(cr, "adb_wifi_enabled", 0) == 0) {
+                android.provider.Settings.Global.putInt(cr, "adb_wifi_enabled", 1)
+                lastConnectDiagnostic = "Turned Wireless debugging ON automatically; waiting for it to start..."
+                repeat(24) {
+                    if (tlsPortFromProperty() > 0) return
+                    Thread.sleep(500)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun grantSecureSettings(manager: AdbManager) {
+        if (hasSecureSettings()) return
+        try {
+            val s = manager.openStream("shell:pm grant ${app.packageName} android.permission.WRITE_SECURE_SETTINGS")
+            try {
+                s.openInputStream().bufferedReader().readText()
+            } finally {
+                try { s.close() } catch (_: Throwable) {}
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun connectSelf(manager: AdbManager): Boolean {
+        if (manager.isConnected) return true
+        autoEnableWirelessDebugging()
+        val ok = connectSelfInner(manager)
+        if (ok) grantSecureSettings(manager)
+        return ok
+    }
+
+    private fun connectSelfInner(manager: AdbManager): Boolean {
         if (manager.isConnected) return true
         // Fast paths: last working endpoint, then the port Android publishes in a system property.
         val sp = app.getSharedPreferences("adb", Context.MODE_PRIVATE)

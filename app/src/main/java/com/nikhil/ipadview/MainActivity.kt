@@ -214,7 +214,7 @@ fun App() {
                         )
                     }
                     if (!ready) {
-                        Text("1. Same Wi-Fi on phone. 2. Enable Developer options > Wireless debugging. 3. Tap Find pairing device, then open Pair device with pairing code. 4. Enter its 6-digit code below.", color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
+                        Text("1. Same Wi-Fi on phone. 2. Enable Developer options > Wireless debugging. 3. Tap Find pairing device, then open Pair device with pairing code. 4. Enter its 6-digit code below. After the first successful connection the app switches Wireless debugging ON by itself next time (Wi-Fi must be connected).", color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = {
                                 pairingHost = ""; pairingPort = 0; pairingCode = ""
