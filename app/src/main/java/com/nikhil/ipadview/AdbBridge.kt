@@ -197,7 +197,12 @@ object AdbBridge {
                     }
                     lastConnectDiagnostic = "ADB TLS handshake returned false."
                 } catch (e: Throwable) {
-                    lastConnectDiagnostic = "ADB TLS error: ${e.javaClass.simpleName}: ${e.message ?: "no details"}"
+                    val wasPaired = app.getSharedPreferences("adb", Context.MODE_PRIVATE).getBoolean("paired", false)
+                    lastConnectDiagnostic = if (!wasPaired) {
+                        "Not paired yet. Tap Start pairing, open Pair device with pairing code, then type the code in the notification."
+                    } else {
+                        "Connection was refused (${e.message ?: e.javaClass.simpleName}). Turn Wireless debugging OFF and ON once, or pair again."
+                    }
                     try { manager.disconnect() } catch (_: Throwable) {}
                 }
             } else {
@@ -337,6 +342,8 @@ object AdbBridge {
             val manager = AdbManager.get(app)
             val paired = manager.pair(host, port, code)
             if (paired) {
+                app.getSharedPreferences("adb", Context.MODE_PRIVATE).edit().putBoolean("paired", true).apply()
+                stopPairing()
                 // Give adbd time to publish its separate TLS connect service.
                 Thread.sleep(2500)
                 val connected = connectSelf(manager)

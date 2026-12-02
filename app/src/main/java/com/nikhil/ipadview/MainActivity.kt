@@ -166,6 +166,10 @@ fun App() {
         }
     }
 
+    val notifPermission = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { AdbBridge.startPairing() }
+
     MaterialTheme(
         typography = AppTypography,
         colorScheme = darkColorScheme(
@@ -214,24 +218,24 @@ fun App() {
                         )
                     }
                     if (!ready) {
-                        Text("1. Same Wi-Fi on phone. 2. Enable Developer options > Wireless debugging. 3. Tap Find pairing device, then open Pair device with pairing code. 4. Enter its 6-digit code below. After the first successful connection the app switches Wireless debugging ON by itself next time (Wi-Fi must be connected).", color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
+                        Text(
+                            "1. Same Wi-Fi on phone.\n" +
+                                "2. Developer options > turn ON Wireless debugging.\n" +
+                                "3. Tap Start pairing below.\n" +
+                                "4. In Wireless debugging tap Pair device with pairing code. Stay on that screen.\n" +
+                                "5. A notification Enter pairing code pops up at the top. Tap it and type the 6-digit code right there.\n" +
+                                "After the first successful connection the app switches Wireless debugging ON by itself next time (Wi-Fi must be connected).",
+                            color = Muted, fontSize = 13.sp, lineHeight = 19.sp,
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = {
-                                pairingHost = ""; pairingPort = 0; pairingCode = ""
-                                AdbBridge.startPairing { host, port -> pairingHost = host; pairingPort = port }
-                            }, colors = ButtonDefaults.buttonColors(containerColor = Amber)) { Text("Find pairing device") }
+                                if (android.os.Build.VERSION.SDK_INT >= 33) {
+                                    notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    AdbBridge.startPairing()
+                                }
+                            }, colors = ButtonDefaults.buttonColors(containerColor = Amber)) { Text("Start pairing") }
                             OutlinedButton(onClick = { AdbBridge.refresh() }) { Text("Connect", color = Amber) }
-                        }
-                        Text(if (pairingHost.isNotEmpty() && pairingPort > 0) "Pairing device found. Enter code below." else "Code entry is available. Find pairing device to detect the pairing port.", color = if (pairingHost.isNotEmpty()) Green else Muted, fontSize = 13.sp)
-                        OutlinedTextField(value = pairingCode, onValueChange = { pairingCode = it.filter { ch -> ch.isDigit() }.take(6) }, label = { Text("6-digit pairing code") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), modifier = Modifier.fillMaxWidth())
-                        Button(onClick = {
-                            pairingBusy = true
-                            Thread {
-                                val ok = AdbBridge.pairBlocking(pairingHost, pairingPort, pairingCode)
-                                mainThread { pairingBusy = false; if (ok) { pairingHost = ""; pairingPort = 0; pairingCode = "" } }
-                            }.start()
-                        }, enabled = pairingHost.isNotEmpty() && pairingPort > 0 && pairingCode.length == 6 && !pairingBusy, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Amber)) {
-                            Text(if (pairingBusy) "Pairing & connecting..." else "Pair & Connect")
                         }
                         OutlinedButton(onClick = {
                             try { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
