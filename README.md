@@ -1,10 +1,19 @@
-# iPad View
+# iPad View — Shizuku Edition
 
-Android app that switches your phone to an iPad-style aspect ratio (4:3 and others) for BGMI with one tap, and restores the original screen with one tap.
+Separate Android app using Shizuku to apply display aspect-ratio and density profiles.
 
-- Uses built-in wireless debugging (own ADB client, no Shizuku, no root) to run `wm size` / `wm density`.
-- Quick Settings tile for ON/OFF without opening the app.
-- Presets: 4:3, 3:2, 16:10, 16:9, custom. Render scale 100-60% for smoother FPS.
-- Does not touch game files or inject anything into BGMI.
+## Features
+- Shizuku service detection and explicit permission request
+- Reads physical/current display size and density using Android wm commands
+- iPad 4:3, 3:2, 16:10, 16:9 and custom ratios
+- Adjustable scale, apply and restore controls
+- Separate application ID: com.nikhil.ipadview.shizuku
+- No BGMI file modification or game injection
 
-APK: see the latest GitHub Release (built by GitHub Actions).
+## Setup
+1. Install/open Shizuku and start its service using Wireless debugging or root.
+2. Open iPad View Pro and grant its Shizuku permission.
+3. Select a profile and apply it.
+4. Use Restore Original Display to reset overrides.
+
+Shizuku must remain active. Permission is user-granted.
