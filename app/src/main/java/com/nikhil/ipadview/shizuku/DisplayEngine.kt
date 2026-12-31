@@ -23,7 +23,10 @@ object DisplayEngine {
             try {
                 check(connected()) { "Shizuku service is not running." }
                 check(permitted()) { "Grant iPad View Pro permission in Shizuku." }
-                val process=Shizuku.newProcess(arrayOf("sh","-c",command),null,null)
+                val api=Class.forName("rikka.shizuku.Shizuku")
+                val method=api.getDeclaredMethod("newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java)
+                method.isAccessible=true
+                val process=method.invoke(null, arrayOf("sh","-c",command), null, null) as Process
                 val output=process.inputStream.bufferedReader().use { it.readText() }
                 val error=process.errorStream.bufferedReader().use { it.readText() }
                 val code=process.waitFor()
