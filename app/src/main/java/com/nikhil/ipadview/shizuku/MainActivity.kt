@@ -22,6 +22,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import rikka.shizuku.Shizuku
 
 private val Bg=Color(0xFF090B12)
 private val CardBg=Color(0xFF151A27)
@@ -95,7 +96,7 @@ class MainActivity:ComponentActivity(){
                             }else if(!allowed){
                                 Button(onClick={DisplayEngine.requestPermission(401)},modifier=Modifier.fillMaxWidth()){Text("Grant Shizuku permission")}
                             }else{
-                                OutlinedButton(onClick={refresh},modifier=Modifier.fillMaxWidth()){Text("Refresh display")}
+                                OutlinedButton(onClick={refresh()},modifier=Modifier.fillMaxWidth()){Text("Refresh display")}
                             }
                         }
                     }
